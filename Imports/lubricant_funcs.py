@@ -15,7 +15,7 @@ import shutil
 def compact_label_name(name):
     newname = ""
     for character in name:
-        if character == ",":
+        if character == "," or character == "-":
             break
         else: newname += character
     return newname

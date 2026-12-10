@@ -8,13 +8,35 @@ import subprocess
 import json
 from datetime import datetime, timedelta
 import webbrowser
+import html
+import requests
+import markdown
+from update import get_latest_release, update_available
 
 #GUI
 from PyQt5 import QtWidgets
 from PyQt5.QtWidgets import QApplication, QMainWindow, QTableWidget, QTableWidgetItem, QMessageBox, QPushButton, QInputDialog, QFileDialog
 from PyQt5.QtGui import QIcon
-from PyQt5.QtCore import QThread, pyqtSignal, QObject,QTimer,QDate
+from PyQt5.QtCore import QThread, pyqtSignal, QObject,QTimer,QDate,QProcess,Qt
 from qcrelease import Ui_QCRelease
+from PyQt5.QtWidgets import (
+    QDialog,
+    QVBoxLayout,
+    QLabel,
+    QLineEdit,
+    QTextEdit,
+    QComboBox,
+    QDialogButtonBox,
+    QMessageBox,
+    QTextBrowser,
+    QHBoxLayout,
+    QTreeWidget,
+    QSplitter,
+    QTreeWidgetItem
+)
+from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtCore import QUrl, QUrlQuery
+from datetime import datetime
 
 #graceful handling
 import configparser
@@ -55,7 +77,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from pathlib import Path
 
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.7.7"
 APP_DIR = Path(__file__).resolve().parent
 #my_path_to_label_opener = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 def create_config():
@@ -291,12 +313,14 @@ class search_sheet_worker(QObject):
      buffer = io.BytesIO()
      c = Canvas(buffer, pagesize=(page_width, page_height))
      c.setFont("Helvetica", 10)
-     c.drawString(450, page_height - 105, batch_data.batchID) #fill lot num
-     c.drawString(190, page_height - 190, str(datetime.time(datetime.now()))[0:5]) #fill time
-     c.drawString(273, page_height - 190, todays_date()) #fill top date
-     c.drawString(115, page_height - 208, batch_data.vendor) #fill vendor
-     c.drawString(390, page_height - 208, batch_data.vendor_lot_num)
-     c.drawString(325, page_height - 700, todays_date()) #fill bottom date
+     c.drawString(450, page_height - 100, batch_data.batchID) #fill lot num
+     c.drawString(130, page_height - 190, str(datetime.time(datetime.now()))[0:5]) #fill time
+     c.drawString(230, page_height - 190, todays_date()) #fill top date
+     c.drawString(100, page_height - 208, batch_data.vendor) #fill vendor
+     c.drawString(370, page_height - 208, batch_data.vendor_lot_num)
+     c.drawString(105, page_height - 225, str(batch_data.expiration_date)) #fill expiration date
+     c.drawString(250, page_height - 710, todays_date()) #fill bottom date
+
      c.save()
      buffer.seek(0)
 
@@ -1853,7 +1877,11 @@ class timed_report():
                 logger.exception("Error getting SLE status")
        
        def get_test_log(self,sheetID):
-          self.test_log = cache_test_log(sheetID)['values']
+          try:
+            self.test_log = cache_test_log(sheetID)['values']
+          except Exception as e:
+             logger.exception(e)
+             return
           for entry in self.test_log:
             try:
              if len(entry) < 8:
@@ -1992,6 +2020,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
         self.actionRefresh_Component_Check_In_Data.triggered.connect(self.cache_comp_clicked)
         self.actionRefresh_Label_Check_In_Data.triggered.connect(self.cache_label_clicked)
         self.actionRefresh_Test_and_Skip_Data.triggered.connect(self.cache_test_clicked)
+        self.actionEdit_Config.triggered.connect(self.edit_config_clicked)
+        self.actionAbout.triggered.connect(self.show_about)
+        self.actionReport_a_Problem.triggered.connect(self.report_issue)
+        self.actionRelease_Notes.triggered.connect(self.show_release_notes)
+        self.actionCheck_for_Updates.triggered.connect(self.check_for_updates)
+        self.actionUser_Guide.triggered.connect(self.show_user_guide)
         self.report_test_button.clicked.connect(self.test_report)
         self.dayButton.toggled.connect(lambda:self.update_selected_range("day"))
         self.weekButton.toggled.connect(lambda:self.update_selected_range("week"))
@@ -2387,7 +2421,11 @@ class MyApp(QMainWindow, Ui_QCRelease):
 
         self.report_worker.start()
 
-
+    def edit_config_clicked(self):
+       try:
+          os.startfile(str(APP_DIR/"config.ini"))
+       except Exception as e:
+          self.show_error(str(e))
 
     def cache_rm_clicked(self):
        try:
@@ -2583,7 +2621,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
             self.show_error(str(e))    
         return 0
     def cache_test_data_values(self,sheetID):
-       cache = get_test_data(sheetID,"Standard Test Requests","!A:M")['values']
+       try: 
+        cache = get_test_data(sheetID,"Standard Test Requests","!A:M")['values']
+       except TimeoutError:
+            logger.exception("TIMEOUT: get_test_data - Standard Test Requests")
+            self.show_error("Timed out retrieving Standard Test Requests.")
+            return False 
        if isinstance(cache, str):
           logger.error("ERROR IN get_test_data() routine")
           logger.error(cache)
@@ -2593,7 +2636,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
           logger.error("Error in caching test values")
     def cache_skip_values(self,sheetID):
        logger.info("Attempting to cache skip values")
-       cache = get_test_data(sheetID,"SLE Status","!D:BC")['values']
+       try:
+            cache = get_test_data(sheetID,"SLE Status","!D:BC")['values']
+       except TimeoutError:
+             logger.exception("TIMEOUT: get_test_data - Standard Test Requests")
+             self.show_error("Timed out retrieving Standard Test Requests.")
+             return False
        if isinstance(cache, str):
           logger.error(cache)
        elif isinstance(cache,list):
@@ -2818,7 +2866,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
         match type_material:
                    case 'R': #raw material
                        try:
-                        data = raw_material_data(raw_material_info[0][0:8],raw_material_info[1][0:8],raw_material_info[2],raw_material_info[3],raw_material_info[4],raw_material_info[5],raw_material_info[9], raw_material_info[20],row=row)
+                        old_format_months = ["JANUARY 2026","FEBRUARY 2026","MARCH 2026","APRIL 2026","MAY 2026","JUNE 2026","JULY 2026","AUGUST 2026","SEPTEMBER 2026", "OCTOBER 2026", "NOVEMBER 2026"]
+                        if month in old_format_months:
+                           ctns = raw_material_info[9]
+                        else:
+                           ctns = raw_material_info[10]
+                        data = raw_material_data(batchID=raw_material_info[0][0:8],ingredientID=raw_material_info[1][0:8],ingredient_name=raw_material_info[2],vendor=raw_material_info[3],vendor_lot_num=raw_material_info[4],expiration_date=raw_material_info[5],num_of_containers=ctns, is_duplicate_lot=raw_material_info[20],row=row)
                        except IndexError:
                         data = raw_material_data(raw_material_info[0][0:8],raw_material_info[1][0:8],raw_material_info[2],raw_material_info[3],raw_material_info[4],raw_material_info[5],raw_material_info[9],row=row)
                        except Exception as e:
@@ -3041,8 +3094,14 @@ class MyApp(QMainWindow, Ui_QCRelease):
                     self.create_labels_label.setText("Labels created in " + filename + '\n' + "WARNING: " + batch_data.num_of_containers + " LABELS REQUESTED. ASK FOR CLARITY.")
                 if self.timestamp:
                     batch_data.row = row_num = str(int(batch_data.batchID[4] + batch_data.batchID[5] + batch_data.batchID[6]) + 1)
-                    timestamp_sample(self.configs['RM_check_in_sheet_ID'],batch_data.row)
-                    self.timestamp_label.setText("Sample Timestamped")
+                    try:
+                        timestamp_sample(self.configs['RM_check_in_sheet_ID'],batch_data.row)
+                        self.timestamp_label.setText("Sample Timestamped")
+                    except TimeoutError:
+                        logger.exception("TIMEOUT: timestamp_sample")
+                        self.show_error("Google Sheets timed out while timestamping the sample.")
+            
+          
             case 'P':
                 filename = self.create_labels_comp(batch_data) 
                 if sanitized_to_int(batch_data.num_of_containers) <= 100:
@@ -3051,8 +3110,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
                     self.create_labels_label.setText("Labels created in " + filename + '\n' + "WARNING: " + batch_data.num_of_containers + " LABELS REQUESTED. ASK FOR CLARITY.")
                 if self.timestamp:
                     batch_data.row = row_num = str(int(batch_data.batchID[4] + batch_data.batchID[5] + batch_data.batchID[6]) + 1)
-                    timestamp_sample(self.configs['component_check_in_sheet_ID'],batch_data.row)
-                    self.timestamp_label.setText("Sample Timestamped")
+                    try:
+                        timestamp_sample(self.configs['component_check_in_sheet_ID'],batch_data.row)
+                        self.timestamp_label.setText("Sample Timestamped")
+                    except TimeoutError:
+                        logger.exception("TIMEOUT: timestamp_sample")
+                        self.show_error("Google Sheets timed out while timestamping the sample.")                        
             case 'L':
                 filename = self.create_labels_labels(batch_data) 
                 if sanitized_to_int(batch_data.num_of_containers) <= 100:
@@ -3060,8 +3123,12 @@ class MyApp(QMainWindow, Ui_QCRelease):
                 else: 
                     self.create_labels_label.setText("Labels created in " + filename + '\n' + "WARNING: " + batch_data.num_of_containers + " LABELS REQUESTED. ASK FOR CLARITY.")
                 if self.timestamp:
-                    timestamp_sample(self.configs['label_check_in_sheet_ID'],batch_data.row,"!M")
-                    self.timestamp_label.setText("Sample Timestamped")        
+                    try:
+                        timestamp_sample(self.configs['label_check_in_sheet_ID'],batch_data.row,"!M")
+                        self.timestamp_label.setText("Sample Timestamped")
+                    except TimeoutError:
+                        logger.exception("TIMEOUT: timestamp_sample")
+                        self.show_error("Google Sheets timed out while timestamping the sample.")                                
             case _: 
                 self.create_labels_label.setText("Error in creating labels")
                 return
@@ -3184,7 +3251,29 @@ class MyApp(QMainWindow, Ui_QCRelease):
         self.update_table()
         self.recent_data_label.setText(batch_data.batchID + "," + batch_data.ingredientID + "," + batch_data.ingredient_name)
         self.progressBar.setValue(100)
-        
+    def confirm_test_price(self, batch, price):
+        reply = QMessageBox.question(
+        self,
+        "Confirm Test Request",
+        f"Batch ID: {batch.batchID}\n"
+        f"Ingredient: {batch.ingredient_name}\n"
+        f"Estimated testing cost: ${price:,.2f}\n\n"
+        "Do you want to proceed with testing?",
+        QMessageBox.Ok | QMessageBox.Cancel,
+        QMessageBox.Cancel
+    )
+
+        return reply == QMessageBox.Ok   
+    def show_about(self):
+        QMessageBox.about(
+        self,
+        "About QC Release",
+        "<h2>QC Release</h2>"
+        f"<p>Version {APP_VERSION}</p>"
+        "<p>Quality Control Release Management System</p>"
+        "<p>Developed by: Elijah Holder</p>"
+        "<p>A suite of tools for Jetpack Shipping's QC Department. Capable of collecting batch data, finding test records, creating release labels, creating SSF sheets, and creating summary reports.</p>"
+    )
     def search_sheet_clicked(self):
        if not self.batchIDinput:self.display_clicked()
         #this multithreading mess should move all the searching, annotating, and opening of a test sheet into another thread
@@ -3278,7 +3367,10 @@ class MyApp(QMainWindow, Ui_QCRelease):
        dummy_test_data = td("","","",True,"","","","","")
        for i in range(8): #erase previous SSF entries
         progress = (i+1)*progress_chunk
-        write_to_ssf(dummy_batch,dummy_test_data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i,blank=True)
+        success1 = write_to_ssf(dummy_batch,dummy_test_data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i,blank=True)
+        if success1 != "PASS":
+           self.show_error(success1)
+           return
         self.tustinbar.setValue(math.floor(progress))
        i = 0
        self.tustinbar.setValue(50)
@@ -3301,6 +3393,8 @@ class MyApp(QMainWindow, Ui_QCRelease):
           #print(skip_log_sheet)
           self.cache_test_data_values(test_data_sheet)
           self.cache_skip_values(skip_log_sheet)
+
+
           data = self.search_test_data(batch)
           if batch.type_material == 'F': 
              batch.ingredientID = tmp_ingredient_ID #save and restore ID
@@ -3323,8 +3417,24 @@ class MyApp(QMainWindow, Ui_QCRelease):
               self.remove_test_item(self.to_be_tested.index(entry))
               self.update_test_table()
               continue
+          if data.standard_price == "PENDING":
+             data.standard_price = 0
+          price = int(data.standard_price)
+          if price >= 500:
+                if not self.confirm_test_price(batch, price):
+                    logger.info(
+                        f"BATCH ID: {batch.batchID} CANCELLED DUE TO PRICE"
+                    )
 
+                    self.tests_requested.append([
+                        batch.batchID + " " + batch.ingredientID + " ",
+                        f"TEST CANCELLED - ESTIMATED COST ${price}"
+                    ])
 
+                    self.remove_test_item(self.to_be_tested.index(entry))
+                    self.update_test_table()
+                    continue
+                
           result = write_to_ssf(batch,data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i)
           if result == "SKIPPED":
               hm = False
@@ -3343,13 +3453,19 @@ class MyApp(QMainWindow, Ui_QCRelease):
               data.skip = False
               data.heavy_metals = hm
               data.routine_micros = rm
-              result = write_to_ssf(batch,data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i)
+              result = write_to_ssf(batch,data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i,skip_rm = True)
+              if result != "PASS":
+                 self.show_error(result)
+                 continue
               self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "TEST SKIPPED DUE TO SLE STATUS"])
               self.show_error("BATCH ID: " + batch.batchID + " SKIPPED DUE TO SLE STATUS")
 
               self.update_test_table()
               if not selected:
                 continue
+          if result != "PASS":
+                 self.show_error(result)
+                 continue
           self.tustinbar.setValue(math.floor(progress))
           i+=1
           price = 0
@@ -3386,8 +3502,464 @@ class MyApp(QMainWindow, Ui_QCRelease):
             "Error",
             message
         )
-          
-        
+    def report_issue(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Report an Issue")
+        dialog.resize(500, 400)
+
+        layout = QVBoxLayout(dialog)
+
+        layout.addWidget(QLabel("Issue Category:"))
+
+        category = QComboBox()
+        category.addItems([
+            "Bug / Error",
+            "Incorrect Data",
+            "Connection Issue",
+            "Feature Request",
+            "Other"
+        ])
+        layout.addWidget(category)
+
+        layout.addWidget(QLabel("Subject:"))
+
+        subject = QLineEdit()
+        layout.addWidget(subject)
+
+        layout.addWidget(QLabel("Describe the issue:"))
+
+        description = QTextEdit()
+        description.setPlaceholderText(
+            "Describe what happened and what you expected to happen..."
+        )
+        layout.addWidget(description)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
+        )
+
+        buttons.button(QDialogButtonBox.Ok).setText("Submit Report")
+
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        layout.addWidget(buttons)
+
+        if dialog.exec_() == QDialog.Accepted:
+
+            if not description.toPlainText().strip():
+                QMessageBox.warning(
+                    self,
+                    "Missing Description",
+                    "Please enter a description of the issue."
+                )
+                return
+
+            self.send_issue_report(
+                category.currentText(),
+                subject.text(),
+                description.toPlainText()
+            )
+
+    def send_issue_report(self, category, subject, description):
+
+        recipient = "e.holder@jetpackshipping.com"
+
+        email_subject = f"QC Release - {category}: {subject}"
+
+        body = (
+            f"QC RELEASE ISSUE REPORT\n\n"
+            f"Category: {category}\n"
+            f"Timestamp: {datetime.now():%Y-%m-%d %H:%M:%S}\n"
+            f"Application Version: {APP_VERSION}\n\n"
+            f"DESCRIPTION:\n"
+            f"{description}\n"
+        )
+
+        url = QUrl(f"mailto:{recipient}")
+
+        query = QUrlQuery()
+        query.addQueryItem("subject", email_subject)
+        query.addQueryItem("body", body)
+
+        url.setQuery(query)
+
+        if not QDesktopServices.openUrl(url):
+            QMessageBox.warning(
+                self,
+                "Email Error",
+                "Unable to open the default email application."
+            )
+    def show_release_notes(self):
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("QC Release - Release Notes")
+        dialog.resize(750, 600)
+
+        layout = QVBoxLayout(dialog)
+
+        version_label = QLabel("Installed version: 1.2.0")
+        layout.addWidget(version_label)
+
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        layout.addWidget(browser)
+
+        button_layout = QHBoxLayout()
+
+        refresh_button = QPushButton("Refresh")
+        close_button = QPushButton("Close")
+
+        button_layout.addStretch()
+        button_layout.addWidget(refresh_button)
+        button_layout.addWidget(close_button)
+
+        layout.addLayout(button_layout)
+
+        def load_notes():
+
+            try:
+                notes = self.get_release_notes()
+
+                formatted_notes = markdown.markdown(
+                    notes,
+                    extensions=["tables", "fenced_code"]
+                )
+
+                browser.setHtml(formatted_notes)
+
+            except Exception as e:
+
+                logger.error(f"Failed to retrieve release notes: {e}")
+
+                browser.setHtml(
+                    "<h2>Unable to retrieve release notes</h2>"
+                    f"<p>{html.escape(str(e))}</p>"
+                )
+
+        refresh_button.clicked.connect(load_notes)
+        close_button.clicked.connect(dialog.accept)
+
+        load_notes()
+
+        dialog.exec_()
+    def get_release_notes(self):
+        owner = "eholder102"
+        repo = "GUI-QC-Release"
+
+        url = f"https://api.github.com/repos/{owner}/{repo}/releases"
+
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+
+        notes = ""
+
+        for release in response.json():
+
+            if release["draft"] or release["prerelease"]:
+                continue
+
+            name = release["name"] or release["tag_name"]
+            date = (release["published_at"] or "")[:10]
+            body = release["body"] or "No release notes provided."
+
+            notes += (
+                f"# {name}\n\n"
+                f"**Released:** {date}\n\n"
+                f"{body}\n\n"
+                "---\n\n"
+            )
+
+        return notes or "No published releases found."   
+    def check_for_updates(self):
+
+        current_version = APP_VERSION
+
+        try:
+            release = get_latest_release()
+            latest_version = release["tag_name"]
+
+            if not update_available(
+                current_version,
+                latest_version
+            ):
+
+                QMessageBox.information(
+                    self,
+                    "Check for Updates",
+                    "QC Release is up to date!\n\n"
+                    f"Installed version: {current_version}\n"
+                    f"Latest version: {latest_version}"
+                )
+
+                return
+
+            reply = QMessageBox.question(
+                self,
+                "Update Available",
+                "A new version of QC Release is available.\n\n"
+                f"Installed version: {current_version}\n"
+                f"Latest version: {latest_version}\n\n"
+                "Would you like to download the update?",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel
+            )
+
+            if reply == QMessageBox.Yes:
+                self.download_application_update()
+
+        except Exception as e:
+
+            logger.exception("Failed to check for updates")
+
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                "Unable to check for updates.\n\n"
+                f"Error: {e}"
+            ) 
+    def download_application_update(self):
+
+        app_dir = Path(__file__).resolve().parent
+
+        python_path = app_dir / "Python" / "python.exe"
+        updater_path = app_dir / "update.py"
+
+        self.update_process = QProcess(self)
+
+        self.update_process.setProgram(str(python_path))
+
+        self.update_process.setArguments([
+            str(updater_path),
+            str(APP_VERSION),
+            "--check"
+        ])
+
+        self.update_process.setWorkingDirectory(str(app_dir))
+
+        self.update_process.finished.connect(
+            self.update_download_finished
+        )
+
+        self.actionCheckForUpdates.setEnabled(False)
+
+        self.update_process.start()
+    def update_download_finished(self, exit_code, exit_status):
+
+        self.actionCheckForUpdates.setEnabled(True)
+
+        app_dir = Path(__file__).resolve().parent
+        update_info = app_dir / "update_ready.json"
+
+        if (
+            exit_code != 0
+            or exit_status != QProcess.NormalExit
+            or not update_info.is_file()
+        ):
+
+            QMessageBox.warning(
+                self,
+                "Update Failed",
+                "The update could not be downloaded.\n"
+                "Please check the application log."
+            )
+
+            return
+
+        QMessageBox.information(
+            self,
+            "Update Downloaded",
+            "The update has been downloaded successfully.\n\n"
+            "It is ready for installation."
+        )
+    def show_user_guide(self):
+
+        documentation_dir = (
+            Path(__file__).resolve().parent / "Documentation"
+        )
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("QC Release - User Guide")
+        dialog.resize(1000, 700)
+
+        layout = QVBoxLayout(dialog)
+
+        splitter = QSplitter(Qt.Horizontal)
+
+        # Navigation panel
+        tree = QTreeWidget()
+        tree.setHeaderHidden(True)
+        tree.setMinimumWidth(220)
+
+        # Documentation viewer
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+
+        splitter.addWidget(tree)
+        splitter.addWidget(browser)
+
+        splitter.setSizes([250, 750])
+        search = QLineEdit()
+        search.setPlaceholderText("Search user guide...")
+        layout.addWidget(search)
+        layout.addWidget(splitter)
+
+        # Documentation chapters
+        chapters = {
+            "Release": {
+                "Materials": "raw_materials.md",
+                "Components": "components.md",
+                "Labels": "labels.md",
+                "Finished Goods":"finished_goods.md",
+                "Annotate Sheet": "annotations.md",
+                "Release Labels": "release_labels.md"
+
+            },
+
+            "Laboratory Testing": {
+                "Tustin SSF": "tustin.md",
+                "Testing Costs": "testing_costs.md",
+                "Duplicate Lots": "duplicate_lots.md",
+                "SLE Status": "sle_status.md"
+            },
+            "Reports": {
+               "Date Ranges":"date_range.md",
+               "Incoming Ingredients":"incoming.md",
+               "SLE skips":"sle_skips.md",
+               "Tested":"tested_lots.md",
+               "Estimated Total Cost": "estimated_cost.md",
+               "Skip Lot Status and Changes":"skip_lot.md",
+               "Top 25 Ingredients":"top_25_ingredients.md"
+            },
+            "Application": {
+                "Configuration": "configuration.md",
+                "Troubleshooting": "troubleshooting.md",
+                "Reporting Issues": "reporting_issues.md",
+                "Updating": "updating.md"
+            }
+        }
+
+        for category, pages in chapters.items():
+
+            parent = QTreeWidgetItem(tree, [category])
+
+            for title, filename in pages.items():
+
+                item = QTreeWidgetItem(parent, [title])
+                item.setData(0, Qt.UserRole, filename)
+
+        tree.expandAll()
+
+        def filter_topics(text):
+
+            text = text.lower().strip()
+
+            for i in range(tree.topLevelItemCount()):
+
+                parent = tree.topLevelItem(i)
+                matches = False
+
+                for j in range(parent.childCount()):
+
+                    child = parent.child(j)
+
+                    filename = child.data(0, Qt.UserRole)
+                    path = documentation_dir / filename
+
+                    content = child.text(0).lower()
+
+                    if path.is_file():
+                        content += path.read_text(
+                            encoding="utf-8"
+                        ).lower()
+
+                    visible = (
+                        text in content
+                        or text in parent.text(0).lower()
+                    )
+
+                    child.setHidden(not visible)
+
+                    if visible:
+                        matches = True
+
+                parent.setHidden(not matches)
+
+            tree.expandAll()
+
+        search.textChanged.connect(filter_topics)
+        def load_page(item, column):
+
+            filename = item.data(0, Qt.UserRole)
+
+            if not filename:
+                return
+
+            path = documentation_dir / filename
+
+            if not path.is_file():
+
+                browser.setPlainText(
+                    "Documentation for this topic "
+                    "is not yet available."
+                )
+
+                return
+
+            try:
+
+                content = path.read_text(encoding="utf-8")
+
+                if markdown is not None:
+
+                    formatted = markdown.markdown(
+                        content,
+                        extensions=[
+                            "tables",
+                            "fenced_code",
+                            "toc"
+                        ]
+                    )
+
+                    browser.document().setBaseUrl(
+                        QUrl.fromLocalFile(
+                            str(documentation_dir) + "/"
+                        )
+                    )
+
+                    browser.setHtml(formatted)
+
+                else:
+
+                    browser.setPlainText(content)
+
+            except Exception as e:
+
+                logger.exception(
+                    "Failed to load user guide"
+                )
+
+                browser.setPlainText(str(e))
+
+        tree.itemClicked.connect(load_page)
+
+        # Close button
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+
+        button_layout = QHBoxLayout()
+        button_layout.addStretch()
+        button_layout.addWidget(close_button)
+
+        layout.addLayout(button_layout)
+
+        # Display introduction by default
+        first_item = tree.topLevelItem(0).child(0)
+
+        tree.setCurrentItem(first_item)
+        load_page(first_item, 0)
+
+        dialog.exec_()
     
     
 

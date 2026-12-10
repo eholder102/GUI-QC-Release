@@ -282,43 +282,65 @@ def launch_application():
     )
 
 def install_dependencies():
-    python_path = Path(__file__).parent / "Python" / "python.exe"
 
-    logger.info("Checking for matplotlib...")
+    python_path = APP_DIR / "Python" / "python.exe"
+    requirements_path = APP_DIR / "requirements.txt"
 
-    try:
-        subprocess.run(
-            [
-                str(python_path),
-                "-c",
-                "import matplotlib"
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
+    logger.info("Checking application dependencies")
+
+    if not requirements_path.is_file():
+
+        logger.warning("requirements.txt not found")
+        return
+
+    logger.info(
+        "Installing dependencies from %s",
+        requirements_path
+    )
+
+    result = subprocess.run(
+        [
+            str(python_path),
+            "-m",
+            "pip",
+            "install",
+            "-r",
+            str(requirements_path),
+            "--disable-pip-version-check",
+            "--no-input"
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(APP_DIR)
+    )
+
+    if result.stdout:
+        logger.info(result.stdout)
+
+    if result.stderr:
+        logger.warning(result.stderr)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Failed to install application dependencies"
         )
 
-        logger.info("matplotlib is already installed")
-
-    except subprocess.CalledProcessError:
-        logger.info("matplotlib not found. Installing...")
-
-        subprocess.run(
-            [
-                str(python_path),
-                "-m",
-                "pip",
-                "install",
-                "matplotlib"
-            ],
-            check=True
-        )
-
-        logger.info("matplotlib installed successfully")
-
+    logger.info(
+        "All application dependencies installed successfully"
+    )
 def main():
 
     logger.info("Updater arguments: %s", sys.argv)
+
+    if "--install-dependencies" in sys.argv:
+        install_dependencies()
+        return
+
+    if len(sys.argv) < 3:
+        logger.warning(
+            "Updater started with insufficient arguments"
+        )
+        return
 
     if len(sys.argv) < 3:
         logger.warning("Updater started with insufficient arguments")
@@ -356,7 +378,16 @@ def main():
                 zip_path,
                 temp_dir
             )
-            install_dependencies()
+            subprocess.run(
+                [
+                    str(APP_DIR / "Python" / "python.exe"),
+                    str(APP_DIR / "update.py"),
+                    "--install-dependencies"
+                ],
+                check=True,
+                cwd=str(APP_DIR)
+            )
+
             launch_application()
 
             logger.info(

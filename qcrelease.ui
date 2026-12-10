@@ -517,6 +517,7 @@
     <addaction name="actionSave"/>
     <addaction name="actionSave_As"/>
     <addaction name="actionOpen"/>
+    <addaction name="actionEdit_Config"/>
    </widget>
    <widget class="QMenu" name="menuCache">
     <property name="title">
@@ -527,8 +528,19 @@
     <addaction name="actionRefresh_Label_Check_In_Data"/>
     <addaction name="actionRefresh_Test_and_Skip_Data"/>
    </widget>
+   <widget class="QMenu" name="menuHelp">
+    <property name="title">
+     <string>Help</string>
+    </property>
+    <addaction name="actionUser_Guide"/>
+    <addaction name="actionReport_a_Problem"/>
+    <addaction name="actionRelease_Notes"/>
+    <addaction name="actionAbout"/>
+    <addaction name="actionCheck_for_Updates"/>
+   </widget>
    <addaction name="menuFile"/>
    <addaction name="menuCache"/>
+   <addaction name="menuHelp"/>
   </widget>
   <widget class="QStatusBar" name="statusbar"/>
   <action name="actionSave">
@@ -569,6 +581,36 @@
   <action name="actionRefresh_Test_and_Skip_Data">
    <property name="text">
     <string>Refresh Test and Skip Data</string>
+   </property>
+  </action>
+  <action name="actionEdit_Config">
+   <property name="text">
+    <string>Edit Config</string>
+   </property>
+  </action>
+  <action name="actionUser_Guide">
+   <property name="text">
+    <string>User Guide</string>
+   </property>
+  </action>
+  <action name="actionReport_a_Problem">
+   <property name="text">
+    <string>Report a Problem</string>
+   </property>
+  </action>
+  <action name="actionRelease_Notes">
+   <property name="text">
+    <string>Release Notes</string>
+   </property>
+  </action>
+  <action name="actionAbout">
+   <property name="text">
+    <string>About</string>
+   </property>
+  </action>
+  <action name="actionCheck_for_Updates">
+   <property name="text">
+    <string>Check for Updates</string>
    </property>
   </action>
  </widget>

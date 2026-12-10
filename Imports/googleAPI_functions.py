@@ -103,7 +103,7 @@ def get_test_data(sheetID,sheet_name,value_range):
                 print(e)
                 return e
            
-def write_to_ssf(batch_data,test_data, ssf_sheetID, test_log_sheetID, row_num=11,blank = False):
+def write_to_ssf(batch_data,test_data, ssf_sheetID, test_log_sheetID, row_num=11,blank = False, skip_rm = False):
     batchID = batch_data.batchID
     if test_data.skip:
        return "SKIPPED"
@@ -115,10 +115,10 @@ def write_to_ssf(batch_data,test_data, ssf_sheetID, test_log_sheetID, row_num=11
        hm = "Heavy Metals, "
     else:
        hm = ""
-    if test_data.routine_micros:
-       special_instructions = "Refer to attached specification sheet & supplier COA"
-    else:
+    if not test_data.routine_micros and not skip_rm:
        special_instructions = "Refer to attached specification sheet & supplier COA / PROBIOTIC"
+    else:
+       special_instructions = "Refer to attached specification sheet & supplier COA"
     #print(test_data.rm_fg)
     if test_data.rm_fg:
        sample_type = "RM"
@@ -173,7 +173,7 @@ def write_to_ssf(batch_data,test_data, ssf_sheetID, test_log_sheetID, row_num=11
       )
       #print(f"{(result.get('totalUpdatedCells'))} cells updated.")
       if not blank: update_test_log(batch_data,test_data,test_log_sheetID)
-      return result
+      return "PASS"
     except HttpError as error:
       #print(f"An error occurred: {error}")
       return error
