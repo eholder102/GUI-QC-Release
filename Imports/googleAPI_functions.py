@@ -15,7 +15,7 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapi
 
 
 def timestamp_sample(
-     sheetID,row,col = "!R"
+     sheetID,row,col = "!S"
 ):
   value_input_option = "USER_ENTERED"
   row_num = str(row)
