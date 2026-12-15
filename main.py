@@ -77,7 +77,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from pathlib import Path
 
-APP_VERSION = "1.7.7"
+APP_VERSION = "1.8.1"
 APP_DIR = Path(__file__).resolve().parent
 #my_path_to_label_opener = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 def create_config():
@@ -1974,6 +1974,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
     configs = {}
     label_request_date = 0
     rm_fg = True
+    labels_checked = False
     config_regenerated = False
 
     #run report variables
@@ -2033,17 +2034,37 @@ class MyApp(QMainWindow, Ui_QCRelease):
         self.yearButton.toggled.connect(lambda:self.update_selected_range("ytd"))
         self.report_date.setDate(QDate.currentDate())
         self.report_date.userDateChanged.connect(self.update_pivot_date)
+        self.labels_date_edit.setDate(QDate.currentDate())
+        self.labels_date_edit.userDateChanged.connect(self.update_labels_date)
         self.report_progress_bar.setValue(0)
         self.labelsthread = labels_thread()
-        self.rm_button.toggled.connect(lambda: self.select_rm_fg(True))
-        self.fg_button.toggled.connect(lambda: self.select_rm_fg(False))
+        self.rm_button.toggled.connect(lambda: self.select_rm_fg('R'))
+        self.fg_button.toggled.connect(lambda: self.select_rm_fg('F'))
+        self.labels_button.toggled.connect(lambda: self.select_rm_fg('L'))
         self.rm_button.setChecked(True)
         self.weekButton.setChecked(True)
 
-
+    def update_labels_date(self):
+       value = self.labels_date_edit.date()
+       self.label_request_date = value.toString("MM/dd/yy")
+       logger.info(self.label_request_date)
        
+       return
+      
     def select_rm_fg(self,rm): #rm is true fg is false
-       self.rm_fg = rm
+       match rm:
+            case 'R':
+               self.rm_fg = True
+               self.labels_checked = False
+            case 'F':
+               self.rm_fg = False
+               self.labels_checked = False
+            case 'L':
+               self.rm_fg = False
+               self.labels_checked = True
+            case _:
+                self.rm_fg = True
+                self.labels_checked = False
        
 
     def check_update_ready(self):
@@ -2582,7 +2603,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
 
             result = (
                 sheet.values()
-                .get(spreadsheetId=sheetID, range=f"'{sheet_name}'!A2:AF2000")
+                .get(spreadsheetId=sheetID, range=f"'{sheet_name}'!A1:AF2000")
                 .execute()
             )
 
@@ -2765,146 +2786,373 @@ class MyApp(QMainWindow, Ui_QCRelease):
               else: return skip_data
     
 
-    def search_data_from_sheet(self, batchID, type_material):
-        if batchID == "":
-           self.show_error("NO BATCH ID PROVIDED")
-           return 1
-        
-        date = todays_date()
-        match type_material:
-           case 'R': #raw material
-              try:
-                month = month_from_batchID(batchID)
+    
+    def _search_cached_sheet(self, batchID, type_material):
 
-                sheetData = self.cached_RM_check_in_values[month]
-                
-              except Exception as e:
-                 logger.debug(e)
-                 return 0
-           case 'P': #component
-              try:
-                month = month_from_batchID(batchID)
-                sheetData = self.cached_component_check_in_values[month]
-              except Exception as e:
-                  logger.debug(e)
-                  return 0
-           case 'L': #label
-                date = self.label_request_date
-                try:
-                 if date == 0:
-                    date,ok = QInputDialog.getText(self,"Label Recieving Date","Please input the label recieving date (MM/DD/YYYY)")
-                    self.label_request_date = date
-                    if not ok:
-                       logger.info("USER CANCELLED LABEL REQUEST")
-                       return 0
-                 
-                 month = convert_date_to_month_year(date)
+        logger.debug(
+            f"Search requested: batchID={batchID!r}, "
+            f"type_material={type_material!r}"
+        )
 
-                 sheetData = self.cached_label_check_in_values[month]
-                except Exception as e:
-                    logger.debug(str(e))
-                    
-                    return 0
-           case 'F': #finished good
-              try:
-                sheetData = self.cached_FG_log_values
-              except Exception as e:
-                  logger.debug(e)
-                  return 0
-           case _:
-              logger.warning("Material Type Not supported")
-              return 0
-        row = 0
+        SHEET_COLUMNS = {
+        "R": {
+            "batchID": "BATCH ID",
+            "ingredientID": "INGREDIENT ID",
+            "ingredient_name": "INGREDIENT DESCRIPTION",
+            "vendor": "VENDOR",
+            "vendor_lot_num": "VENDOR'S LOT #",
+            "expiration_date": "EXPIRATION DATE",
+            "num_of_containers": "# OF CTNS",
+            "is_duplicate_lot": "PREVIOUS LOT?"
+        },
 
-        zeroless_date = convert_between_date_formats(strip_date_zeros(date))
-        if type_material == 'F':
-            try:
-                #print(self.cached_FG_log_values)
-                sheets = ["PROD First Shift 2026", "PROD Second Shift 2026", "PROD Powders 2026"]
-                values = []
-                for sheet in sheets:
-                    values.extend(sheetData[sheet]['values'])
-            except Exception as e:
-               logger.exception(e)
-               return 0
-        else: values = sheetData['values'] 
+        "P": {
+            "batchID": "BATCH ID",
+            "ingredientID": "INGREDIENT ID",
+            "ingredient_name": "INGREDIENT DESCRIPTION",
+            "vendor": "VENDOR",
+            "vendor_lot_num": "VENDOR'S LOT #",
+            "PO_num": "PO #",
+            "expiration_date": "EXPIRATION DATE",
+            "num_of_containers": "# OF CTNS"
+        },
 
-        #print(values) 
-        try:
-            for entry in values:
-             
-             row += 1
+        "L": {
+            "date": "DATE RECEIVED",
+            "batchID": "JETPACK ITEM ID",
+            "ingredientID": "JETPACK ITEM ID",
+            "ingredient_name": "ITEM DESCRIPTION",
+            "vendor": "VENDOR",
+            "PO_num": "PO #",
+            "num_of_containers": "NO. OF PIECES"
+        },
 
-             try:
-                
+        "F": {
+            "batchID": "BATCH ID",
+            "ingredientID": "PRODUCT ID",
+            "ingredient_name": "PRODUCT DESCRIPTION"
+        }
+    }
+        batchID = batchID.strip()
 
-                if type_material != 'L' and type_material != 'F' and entry[0] == batchID[0:8]:
-                    
-                    raw_material_info = entry
-                    break   
+        if not batchID:
+            self.show_error("NO BATCH ID PROVIDED")
+            return 1
 
-                if type_material == 'F' and entry[5] == batchID:
-                   raw_material_info = entry
-                
-                if type_material == 'L':
-                      
-                    if len(entry) < 4:
-
-                        continue
-                    
-                    if convert_between_date_formats(strip_date_zeros(entry[0].strip())) == zeroless_date and entry[3].strip() == batchID:
-                          raw_material_info = entry
-
-                          break
-             except IndexError:
-              logger.exception("FATAL APPLICATION ERROR")
-              continue        
-        except Exception: 
-            logger.debug("Sheet Data could not be accessed")
-            logger.exception("FATAL APPLICATION ERROR")
+        if type_material not in SHEET_COLUMNS:
+            logger.warning("Material Type Not supported")
             return 0
-        match type_material:
-                   case 'R': #raw material
-                       try:
-                        old_format_months = ["JANUARY 2026","FEBRUARY 2026","MARCH 2026","APRIL 2026","MAY 2026","JUNE 2026","JULY 2026","AUGUST 2026","SEPTEMBER 2026", "OCTOBER 2026", "NOVEMBER 2026"]
-                        if month in old_format_months:
-                           ctns = raw_material_info[9]
+
+        columns = SHEET_COLUMNS[type_material]
+        date = todays_date()
+
+        # Retrieve the appropriate cached sheet
+        try:
+            match type_material:
+
+                case 'R':
+                    month = month_from_batchID(batchID)
+                    sheetData = self.cached_RM_check_in_values[month]
+
+                case 'P':
+                    month = month_from_batchID(batchID)
+                    sheetData = self.cached_component_check_in_values[month]
+
+                case 'L':
+                    date = self.label_request_date
+
+                    if date == 0:
+                        date, ok = QInputDialog.getText(
+                            self,
+                            "Label Receiving Date",
+                            "Please input the label receiving date (MM/DD/YYYY)"
+                        )
+
+                        if not ok:
+                            logger.info("USER CANCELLED LABEL REQUEST")
+                            return 0
+
+                        self.label_request_date = date
+
+                    month = convert_date_to_month_year(date)
+                    sheetData = self.cached_label_check_in_values.get(month)
+
+                    if sheetData is None:
+                        logger.info(f"Label cache miss for {month}")
+                        return None
+
+                case 'F':
+                    sheetData = self.cached_FG_log_values
+
+        except Exception:
+            logger.exception("Unable to retrieve cached sheet data")
+            return 0
+
+        # Prepare sheets for searching
+        try:
+            if type_material == 'F':
+                sheet_names = [
+                    "PROD First Shift 2026",
+                    "PROD Second Shift 2026",
+                    "PROD Powders 2026"
+                ]
+
+                datasets = [
+                    sheetData[sheet]["values"]
+                    for sheet in sheet_names
+                ]
+
+            else:
+                datasets = [sheetData["values"]]
+
+            if type_material == 'L':
+                requested_date = parse_date(date)
+
+                logger.debug(
+                    f"Requested label receiving date: "
+                    f"{date!r} -> {requested_date}"
+                )
+
+        except Exception:
+            logger.exception("Unable to access sheet values")
+            return 0
+
+        # Search for the requested batch
+        raw_material_info = None
+        matched_row = None
+
+        try:
+            for values in datasets:
+
+                # Diagnostic logging
+                logger.debug(f"Searching for batch: {batchID!r}")
+                logger.debug(f"Number of cached rows: {len(values)}")
+                logger.debug(f"Expected batch column: {columns['batchID']!r}")
+
+                # Display the first five cached rows
+                for i, entry in enumerate(values[:5]):
+                    logger.debug(f"Cached row {i}: {entry!r}")
+
+                # Search unparsed data for the batch ID
+                for i, entry in enumerate(values, start=1):
+                    if any(batchID in str(cell) for cell in entry):
+                        logger.debug(
+                            f"FOUND UNPARSED MATCH at row {i}: {entry!r}"
+                        )
+
+                # Continue with normal search
+                for row, entry in parse_sheet_rows(
+                    values,
+                    first_column_name="BATCH ID"
+                ):
+
+                    entry_batch = str(
+                        entry.get(columns["batchID"], "")
+                    ).strip()
+
+                    if row <= 10:
+                        logger.debug(
+                            f"Row {row}: Parsed batch ID = {entry_batch!r}"
+                        )
+
+        # Continue with the existing matching logic
+                    if row <= 10:
+                        logger.debug(
+                        f"Row {row}: Parsed batch ID = {entry_batch!r}"
+                    )
+                    if type_material in ('R', 'P'):
+
+                        if entry_batch == batchID[:8]:
+                            raw_material_info = entry
+                            matched_row = row
+                            break
+
+                    elif type_material == 'F':
+
+                        if entry_batch == batchID:
+                            raw_material_info = entry
+                            matched_row = row
+
+                    elif type_material == 'L':
+
+                        if entry_batch != batchID:
+                            continue
+
+                        if columns["date"] not in entry:
+                            raise KeyError(
+                                f"Receiving date column missing. "
+                                f"Available columns: {list(entry.keys())}"
+                            )
+
+                        entry_date = entry[columns["date"]]
+
+                        logger.debug(
+                            f"Matching label ID found at row {row}. "
+                            f"Sheet date: {entry_date!r}, "
+                            f"Requested date: {date!r}"
+                        )
+
+                        if not entry_date:
+                            continue
+
+                        try:
+                            parsed_entry_date = parse_date(entry_date)
+
+                        except ValueError:
+                            logger.warning(
+                                f"Invalid receiving date at row {row}: "
+                                f"{entry_date!r}"
+                            )
+                            continue
+
+                        if parsed_entry_date == requested_date:
+
+                            logger.info(
+                                f"Label {batchID} matched at row {row}"
+                            )
+
+                            raw_material_info = entry
+                            matched_row = row
+                            break
+
                         else:
-                           ctns = raw_material_info[10]
-                        data = raw_material_data(batchID=raw_material_info[0][0:8],ingredientID=raw_material_info[1][0:8],ingredient_name=raw_material_info[2],vendor=raw_material_info[3],vendor_lot_num=raw_material_info[4],expiration_date=raw_material_info[5],num_of_containers=ctns, is_duplicate_lot=raw_material_info[20],row=row)
-                       except IndexError:
-                        data = raw_material_data(raw_material_info[0][0:8],raw_material_info[1][0:8],raw_material_info[2],raw_material_info[3],raw_material_info[4],raw_material_info[5],raw_material_info[9],row=row)
-                       except Exception as e:
-                         logger.debug(e)
-                         return 0
-                   case 'P': #component
-                      try:
-                       #added backwards compatibility for before and after SS column
-                       old_format_months = ["JANUARY 2026","FEBRUARY 2026","MARCH 2026","APRIL 2026","MAY 2026","JUNE 2026","JULY 2026","AUGUST 2026","SEPTEMBER 2026"]
-                       if month in old_format_months:
-                          po = raw_material_info[5]
-                       else:
-                          po = raw_material_info[6]
-                       data = raw_material_data(batchID=raw_material_info[0],ingredientID=raw_material_info[1],ingredient_name=raw_material_info[2],vendor=raw_material_info[3],vendor_lot_num=raw_material_info[4],PO_num=po,expiration_date=raw_material_info[7], num_of_containers=raw_material_info[8],row=row)
-                      except Exception as e:
-                        logger.debug(e)
-                        return 0
-                   case 'L': #label
-                    try:
-                     data = raw_material_data(batchID=raw_material_info[3],ingredientID=raw_material_info[3],ingredient_name=raw_material_info[4],vendor=raw_material_info[5],vendor_lot_num=0,PO_num=raw_material_info[2],expiration_date="N/A", num_of_containers=raw_material_info[8],row=row)
-                    except Exception as e:
-                     logger.debug(e)
-                     return 0       
-                   case 'F': #finished goods
-                    try:
-                     data = raw_material_data(batchID=raw_material_info[5],ingredientID=raw_material_info[1],ingredient_name=raw_material_info[3],vendor=raw_material_info[1][0:3],vendor_lot_num=0,PO_num=0,expiration_date="N/A", num_of_containers=0,row=row)
-                    except Exception as e:
-                     logger.debug(e)
-                     return 0                    
-                   case _:
-                      logger.warning("Material Type Not supported")
-                      return 0
+                            logger.debug(
+                                f"Date mismatch: {parsed_entry_date} "
+                                f"!= {requested_date}"
+                            )
+
+                if raw_material_info is not None and type_material != 'F':
+                    break
+
+        except Exception:
+            logger.exception("Error while searching sheet data")
+            return 0
+
+        if raw_material_info is None:
+            logger.warning(f"Batch {batchID} not found")
+            return None
+
+        # Helper function for accessing a field by column name
+        def get(field, default=""):
+            column = columns.get(field)
+
+            if column is None:
+                return default
+
+            return raw_material_info.get(column, default)
+
+        # Construct the appropriate material object
+        try:
+            match type_material:
+
+                case 'R':
+                    data = raw_material_data(
+                        batchID=get("batchID")[:8],
+                        ingredientID=get("ingredientID")[:8],
+                        ingredient_name=get("ingredient_name"),
+                        vendor=get("vendor"),
+                        vendor_lot_num=get("vendor_lot_num"),
+                        expiration_date=get("expiration_date"),
+                        num_of_containers=get("num_of_containers"),
+                        is_duplicate_lot=get("is_duplicate_lot"),
+                        row=matched_row
+                    )
+
+                case 'P':
+                    data = raw_material_data(
+                        batchID=get("batchID"),
+                        ingredientID=get("ingredientID"),
+                        ingredient_name=get("ingredient_name"),
+                        vendor=get("vendor"),
+                        vendor_lot_num=get("vendor_lot_num"),
+                        PO_num=get("PO_num"),
+                        expiration_date=get("expiration_date"),
+                        num_of_containers=get("num_of_containers"),
+                        row=matched_row
+                    )
+
+                case 'L':
+                    data = raw_material_data(
+                        batchID=get("batchID"),
+                        ingredientID=get("ingredientID"),
+                        ingredient_name=get("ingredient_name"),
+                        vendor=get("vendor"),
+                        vendor_lot_num=0,
+                        PO_num=get("PO_num"),
+                        expiration_date="N/A",
+                        num_of_containers=get("num_of_containers"),
+                        row=matched_row
+                    )
+
+                case 'F':
+                    data = raw_material_data(
+                        batchID=get("batchID"),
+                        ingredientID=get("ingredientID"),
+                        ingredient_name=get("ingredient_name"),
+                        vendor=get("ingredientID")[:3],
+                        vendor_lot_num=0,
+                        PO_num=0,
+                        expiration_date="N/A",
+                        num_of_containers=0,
+                        row=matched_row
+                    )
+
+        except Exception:
+            logger.exception("Unable to construct material data")
+            return 0
+
         return data
+    def search_data_from_sheet(self, batchID, type_material):
+
+        # First attempt: search existing cache
+        result = self._search_cached_sheet(batchID, type_material)
+
+        if result is not None:
+            return result
+
+        # Batch not found: refresh cache
+        logger.info(
+            f"Batch {batchID} not found. Refreshing cache."
+        )
+
+        try:
+            self.refresh_sheet_cache(type_material)
+
+        except Exception:
+            logger.exception("Failed to refresh sheet cache")
+            return 0
+
+        # Second attempt: search refreshed cache
+        result = self._search_cached_sheet(batchID, type_material)
+
+        if result is None:
+            logger.warning(
+                f"Batch {batchID} not found after refreshing cache"
+            )
+            return 0
+
+        return result
+
+    def refresh_sheet_cache(self, type_material):
+
+        match type_material:
+
+            case 'R':
+                self.cache_check_in_values(self.configs['RM_check_in_sheet_ID'],convert_date_to_month_year(todays_date()),'R')
+
+            case 'P':
+                self.cache_check_in_values(self.configs['component_check_in_sheet_ID'],convert_date_to_month_year(todays_date()),'P')
+
+            case 'L':
+                self.cache_check_in_values(self.configs['label_check_in_sheet_ID'],convert_date_to_month_year(todays_date()),'L')
+
+            case 'F':
+                self.cache_check_in_values(self.configs['FG_check_in_sheet_ID'],convert_date_to_month_year(todays_date()),'F')
+
+            case _:
+                raise ValueError(
+                    f"Unsupported material type: {type_material}"
+                )
     def update_table(self):
        table = self.batchdatatable
        table.setRowCount(len(self.recent_requests))
@@ -3063,7 +3311,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
         #renderPDF.drawToFile(drawing, filename)
         return filename
     def create_labels_clicked(self):
-       if not self.rm_fg: return
+       if not self.rm_fg and not self.labels_checked: return
        if not self.most_recent_request:
           self.display_clicked()
        if not self.selected_request: 
@@ -3082,7 +3330,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
           return
        try:
         type_material = batch_data.batchID[0]
-        if len(batch_data.batchID) >= 9:
+        if self.labels_checked:
             type_material = 'L'
         match type_material:
             case 'R':
@@ -3165,10 +3413,10 @@ class MyApp(QMainWindow, Ui_QCRelease):
             except Exception:
                 logger.exception("FATAL APPLICATION ERROR")
             return
-        if rm and len(batchID) >= 8:
+        if not rm and self.labels_checked:
             type_material = 'L'
-            self.label_request_date = 0
-        if not rm:
+
+        if not rm and not self.labels_checked:
            type_material = 'F'
         self.progressBar.setValue(5)
         batch_data = self.search_data_from_sheet(batchID,type_material)
@@ -3212,6 +3460,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
                         logger.exception(str(e))
                         self.show_error("ERROR IN INPUT")
                     return
+                print(date)
                 month = convert_date_to_month_year(date)
                 print(month)
             elif type_material == 'F': 
@@ -3287,9 +3536,9 @@ class MyApp(QMainWindow, Ui_QCRelease):
             self.recent_data_label.setText("Could not find batch data")
             logger.warning("Could not find batch data")
             return
-       if len(batchID) >= 9 and self.rm_fg:
+       if self.labels_checked and not self.rm_fg:
             type_material = 'L'
-       if not self.rm_fg:
+       if not self.rm_fg and not self.labels_checked:
           type_material = 'F'
        self.search_sheet_worker.most_recent_request = self.search_data_from_sheet(batchID,type_material)
        self.search_sheet_worker.folder_id = "1Iikfd-BISs3jXv74PU8130DSPTI9o_2L"

@@ -71,15 +71,33 @@ def generate_first_four_digits_batch_id(type="R"):
    return first_four_digits
 
 
-def convert_date_to_month_year(date):
-   months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+from datetime import datetime
 
-   month_num = int(date[0:2])
-   print(month_num)
-   month = months[month_num-1]
-   year = date[6:10]
-   date_string = month + " " + year
-   return date_string.upper()
+def parse_date(value):
+    value = str(value).strip()
+
+    formats = (
+        "%m/%d/%Y",
+        "%m/%d/%y",
+        "%m.%d.%Y",
+        "%m.%d.%y",
+        "%m-%d-%Y",
+        "%m-%d-%y",
+        "%Y-%m-%d",
+        "%m-%d-%Y"
+    )
+
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+
+    raise ValueError(f"Unsupported date format: {value!r}")
+
+
+def convert_date_to_month_year(date):
+    return parse_date(date).strftime("%B %Y").upper()
 
 def month_from_batchID(batchID):
     first_four_digits = batchID[0:4]
@@ -96,3 +114,108 @@ def sanitized_to_int(in_string):
     except:
         val = 0
     return val
+
+
+def parse_sheet_rows(
+        values,
+        header_row=None,
+        first_column_name=None,
+        header_identifier="INGREDIENT ID"
+    ):
+
+        if not values:
+            return
+
+        def normalize(value):
+            return " ".join(str(value).strip().upper().split())
+
+        # Alternative names for the same columns
+        aliases = {
+            "INGREDIENT #": "INGREDIENT ID",
+            "INGREDIENT CODE": "INGREDIENT ID",
+            "ITEM ID": "INGREDIENT ID",
+            "BATCH #": "BATCH ID",
+            "BATCH NUMBER": "BATCH ID",
+            "BHA": "BATCH ID",
+            "BATCH": "BATCH ID",
+            "VENDOR LOT #": "VENDOR'S LOT #",
+            "VENDOR LOT NUMBER": "VENDOR'S LOT #",
+            "INGREDIENT NAME": "INGREDIENT DESCRIPTION",
+            "EXP DATE": "EXPIRATION DATE",
+            "EXP. DATE": "EXPIRATION DATE",
+            "# OF CONTAINERS": "# OF CTNS",
+            "NUMBER OF CONTAINERS": "# OF CTNS",
+            "PO NUMBER": "PO #",
+            "PREVIOUS LOT": "PREVIOUS LOT?",
+            "DATE": "DATE RECEIVED"
+        }
+
+        def normalize_header(value):
+            value = normalize(value)
+            return aliases.get(value, value)
+
+        known_headers = {
+            normalize_header(header_identifier),
+            "BATCH ID",
+            "INGREDIENT ID",
+            "INGREDIENT DESCRIPTION",
+            "VENDOR",
+            "VENDOR'S LOT #",
+            "EXPIRATION DATE",
+            "# OF CTNS",
+            "PO #",
+            "DATE RECEIVED",
+            "PREVIOUS LOT?"
+        }
+
+        # Automatically identify the header row
+        if header_row is None:
+
+            best_score = 0
+            best_row = None
+
+            for i, entry in enumerate(values[:30]):
+
+                normalized_entry = {
+                    normalize_header(cell)
+                    for cell in entry
+                }
+
+                score = len(normalized_entry & known_headers)
+
+
+
+                if score > best_score:
+                    best_score = score
+                    best_row = i
+
+            if best_score < 2:
+                raise ValueError(
+                    "Could not identify sheet header row"
+                )
+
+            header_row = best_row
+
+        headers = [
+            normalize_header(header)
+            for header in values[header_row]
+        ]
+
+        # Handle an unnamed batch ID column
+        if first_column_name and headers:
+            if not headers[0]:
+                headers[0] = normalize_header(first_column_name)
+
+        # Parse all rows following the headers
+        for row_number, entry in enumerate(
+            values[header_row + 1:],
+            start=header_row + 2
+        ):
+
+            row_data = {
+                header: entry[i] if i < len(entry) else ""
+                for i, header in enumerate(headers)
+                if header
+            }
+
+            yield row_number, row_data
