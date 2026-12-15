@@ -134,6 +134,7 @@ def parse_sheet_rows(
             "INGREDIENT #": "INGREDIENT ID",
             "INGREDIENT CODE": "INGREDIENT ID",
             "ITEM ID": "INGREDIENT ID",
+            "COMPONENT ID": "INGREDIENT ID",
             "BATCH #": "BATCH ID",
             "BATCH NUMBER": "BATCH ID",
             "BHA": "BATCH ID",
@@ -141,13 +142,19 @@ def parse_sheet_rows(
             "VENDOR LOT #": "VENDOR'S LOT #",
             "VENDOR LOT NUMBER": "VENDOR'S LOT #",
             "INGREDIENT NAME": "INGREDIENT DESCRIPTION",
+            "COMPONENT NAME": "INGREDIENT DESCRIPTION",
             "EXP DATE": "EXPIRATION DATE",
             "EXP. DATE": "EXPIRATION DATE",
             "# OF CONTAINERS": "# OF CTNS",
             "NUMBER OF CONTAINERS": "# OF CTNS",
             "PO NUMBER": "PO #",
             "PREVIOUS LOT": "PREVIOUS LOT?",
-            "DATE": "DATE RECEIVED"
+            "DATE": "DATE RECEIVED",
+            # Finished goods
+            "LOT #": "LOT NUMBER",
+            "LOT NO.": "LOT NUMBER",
+            "PRODUCT ID": "SKU",
+            "PRODUCT DESCRIPTION": "PRODUCT NAME",
         }
 
         def normalize_header(value):

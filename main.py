@@ -77,7 +77,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from pathlib import Path
 
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 APP_DIR = Path(__file__).resolve().parent
 #my_path_to_label_opener = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 def create_config():
@@ -2828,10 +2828,10 @@ class MyApp(QMainWindow, Ui_QCRelease):
         },
 
         "F": {
-            "batchID": "BATCH ID",
-            "ingredientID": "PRODUCT ID",
-            "ingredient_name": "PRODUCT DESCRIPTION"
-        }
+            "batchID": "LOT NUMBER",
+            "ingredientID": "SKU",
+            "ingredient_name": "PRODUCT NAME"
+        },
     }
         batchID = batchID.strip()
 
@@ -3192,7 +3192,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
           remove_button.clicked.connect( lambda checked=False, row=i: self.remove_recent_item(row) )  
           table.setCellWidget(i, 9, remove_button)
        self.batchdatatable = table
-       self.update_test_table()
+       if self.rm_fg: self.update_test_table()
        return
     
     def update_test_table(self):
@@ -3202,6 +3202,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
            table.setHorizontalHeaderLabels(["Batch ID", "Ingredient ID","Name","Remove?"])
     
            for i, ([batchID,ingredientID,name,vendor,vendornum,expdate,numcontainers,duplot,ponum,type_material]) in enumerate(self.to_be_tested):
+              if batchID[0] == 'P': continue
               batch = QTableWidgetItem(batchID)
               ingredient = QTableWidgetItem(ingredientID)
               item_name = QTableWidgetItem(name)
@@ -3495,7 +3496,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
         self.write_batch_to_file()
         self.progressBar.setValue(50)
         self.recent_requests.append(batch_data.list_form())
-        self.to_be_tested.append(batch_data.list_form())
+        if type_material == 'R': self.to_be_tested.append(batch_data.list_form())
         self.progressBar.setValue(75)
         self.update_table()
         self.recent_data_label.setText(batch_data.batchID + "," + batch_data.ingredientID + "," + batch_data.ingredient_name)
