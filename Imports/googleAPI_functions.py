@@ -14,55 +14,126 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapi
 
 
 
-def timestamp_sample(
-     sheetID,row,col = "!S"
-):
-  value_input_option = "USER_ENTERED"
-  row_num = str(row)
-  range_name = convert_date_to_month_year(todays_date()) + col + row_num
-  creds = None
-  if os.path.exists("sheetstoken.json"):
-      creds = Credentials.from_authorized_user_file("sheetstoken.json", SCOPES)
-    # If there are no (valid) credentials available, let the user log in.
-  if not creds or not creds.valid:
-      if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-      else:
-        flow = InstalledAppFlow.from_client_secrets_file(
-            "credentials.json", SCOPES
-        )
-        creds = flow.run_local_server(port=0)
-      # Save the credentials for the next run
-      with open("sheetstoken.json", "w") as token:
-        token.write(creds.to_json())
-  
-  # pylint: disable=maybe-no-member
-  try:
-    service = build("sheets", "v4", credentials=creds)
 
-    values = [
-        [
-          str(datetime.now())
-        ],
-        
-        # Additional rows
-    ]
-    data = [
-        {"range": range_name, "values": values},
-        # Additional ranges to update ...
-    ]
-    body = {"valueInputOption": value_input_option, "data": data}
-    result = (
-        service.spreadsheets()
-        .values()
-        .batchUpdate(spreadsheetId=sheetID, body=body)
-        .execute()
-    )
-    #print(f"{(result.get('totalUpdatedCells'))} cells updated.")
-    return result
-  except HttpError as error:
-    #print(f"An error occurred: {error}")
-    return error
+def timestamp_sample(
+    sheetID,
+    row,
+    column_name="Time & Date QC Released",
+    month=None
+):
+    if month is None:
+        month = convert_date_to_month_year(todays_date())
+
+    creds = None
+
+    if os.path.exists("sheetstoken.json"):
+        creds = Credentials.from_authorized_user_file(
+            "sheetstoken.json", SCOPES
+        )
+
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            flow = InstalledAppFlow.from_client_secrets_file(
+                "credentials.json", SCOPES
+            )
+            creds = flow.run_local_server(port=0)
+
+        with open("sheetstoken.json", "w") as token:
+            token.write(creds.to_json())
+
+    try:
+        service = build("sheets", "v4", credentials=creds)
+
+        sheet_name = "'" + month.replace("'", "''") + "'"
+
+        # Retrieve potential header rows
+        result = (
+            service.spreadsheets()
+            .values()
+            .get(
+                spreadsheetId=sheetID,
+                range=f"{sheet_name}!1:30"
+            )
+            .execute()
+        )
+
+        header_rows = result.get("values", [])
+
+        # Normalize headers
+        def normalize(value):
+            return " ".join(
+                str(value).strip().upper().split()
+            ).replace("&", "AND")
+
+        target = normalize(column_name)
+        matches = []
+
+        # Locate the requested column
+        for header_row, headers in enumerate(
+            header_rows, start=1
+        ):
+            for index, header in enumerate(headers):
+                if normalize(header) == target:
+                    matches.append((header_row, index))
+
+        if len(matches) != 1:
+            error = ValueError(
+                f"Expected one column named '{column_name}' "
+                f"in '{month}', found {len(matches)}"
+            )
+
+            return error
+
+        header_row, column_index = matches[0]
+
+        if int(row) <= header_row:
+            error = ValueError(
+                f"Target row {row} is not below the header"
+            )
+
+            return error
+
+        # Convert numerical index to column letter
+        column_letter = ""
+        index = column_index + 1
+
+        while index > 0:
+            index, remainder = divmod(index - 1, 26)
+            column_letter = (
+                chr(65 + remainder) + column_letter
+            )
+
+        range_name = f"{sheet_name}!{column_letter}{row}"
+
+
+
+        body = {
+            "valueInputOption": "USER_ENTERED",
+            "data": [
+                {
+                    "range": range_name,
+                    "values": [[str(datetime.now())]]
+                }
+            ]
+        }
+
+        result = (
+            service.spreadsheets()
+            .values()
+            .batchUpdate(
+                spreadsheetId=sheetID,
+                body=body
+            )
+            .execute()
+        )
+
+        return result
+
+    except HttpError as error:
+        return error
+
 
 
 

@@ -12,6 +12,9 @@ from time import time
 import io
 import shutil
 
+
+import re
+
 def compact_label_name(name):
     newname = ""
     for character in name:

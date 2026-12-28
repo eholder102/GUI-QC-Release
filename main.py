@@ -12,6 +12,7 @@ import html
 import requests
 import markdown
 from update import get_latest_release, update_available
+import pymupdf as fitz
 
 #GUI
 from PyQt5 import QtWidgets
@@ -55,6 +56,7 @@ from Imports.material_data import material_data as raw_material_data
 from Imports.material_data import run_report
 from Imports.material_data import list_form_to_class_form
 from Imports.googleAPI_functions import *
+from Imports.pdf_field_annotations import annotate_pdf
 
 #pdf generation
 from reportlab.lib.units import inch
@@ -77,7 +79,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from pathlib import Path
 
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.4"
 APP_DIR = Path(__file__).resolve().parent
 #my_path_to_label_opener = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 def create_config():
@@ -297,50 +299,80 @@ class search_sheet_worker(QObject):
 
         return spreadsheet
 
-   def annotate_test_data_sheet(self,given_batch_data):
-     if isinstance(given_batch_data,list):
-        batch_data = list_form_to_class_form(given_batch_data)
-     else: batch_data = given_batch_data
-     try:
-        reader = PdfReader("temp_test_sheet.pdf")
-     except:
-        return
-     first_page = reader.pages[0]
-     page_width = float(first_page.mediabox.width)
-     page_height = float(first_page.mediabox.height)
 
-    # Create a text overlay sized to the source page.
-     buffer = io.BytesIO()
-     c = Canvas(buffer, pagesize=(page_width, page_height))
-     c.setFont("Helvetica", 10)
-     c.drawString(450, page_height - 100, batch_data.batchID) #fill lot num
-     c.drawString(130, page_height - 190, str(datetime.time(datetime.now()))[0:5]) #fill time
-     c.drawString(230, page_height - 190, todays_date()) #fill top date
-     c.drawString(100, page_height - 208, batch_data.vendor) #fill vendor
-     c.drawString(370, page_height - 208, batch_data.vendor_lot_num)
-     c.drawString(105, page_height - 225, str(batch_data.expiration_date)) #fill expiration date
-     c.drawString(250, page_height - 710, todays_date()) #fill bottom date
 
-     c.save()
-     buffer.seek(0)
+   def annotate_test_data_sheet(self, given_batch_data):
 
-    # Merge overlay onto the first page.
-     overlay_reader = PdfReader(buffer)
-     writer = PdfWriter()
+        if isinstance(given_batch_data, list):
 
-     first_page.merge_page(overlay_reader.pages[0])
-     writer.add_page(first_page)
+            batch_data = list_form_to_class_form(
+                given_batch_data
+            )
 
-    # Copy remaining pages unchanged.
-     for page in reader.pages[1:]:
-         writer.add_page(page)
+        else:
+            batch_data = given_batch_data
 
-     with open(APP_DIR / "annotated_temp_test_sheet.pdf", "wb") as f:
-         writer.write(f)
-     open_test_data_sheet(self.configs['annotated_temp_test_sheet'])
-     self.progress.emit(100)
-     self.complete.emit(1,batch_data.ingredientID,"FOUND AND ANNOTATED TEST SHEET")
-     return 
+        input_path = "temp_test_sheet.pdf"
+
+        output_path = APP_DIR / "annotated_temp_test_sheet.pdf"
+
+        current_date = todays_date()
+        current_time = datetime.now().strftime("%H:%M")
+
+        values = {
+            "batch_id": batch_data.batchID,
+            "time": current_time,
+            "receiving_date": current_date,
+            "vendor": batch_data.vendor,
+            "vendor_lot": batch_data.vendor_lot_num,
+            "expiration_date": batch_data.expiration_date,
+            "release_date": current_date
+        }
+
+        try:
+
+            fields, placements = annotate_pdf(
+                input_path,
+                output_path,
+                values
+            )
+
+            for field, value, x, y, fontsize in placements:
+
+                logger.debug(
+                    f"ANNOTATED {field}: {value!r} "
+                    f"AT X={x:.2f}, Y={y:.2f}, "
+                    f"FONT SIZE={fontsize}"
+                )
+
+            if "expiration_date" not in fields:
+
+                logger.info(
+                    "PDF DOES NOT CONTAIN AN EXPIRATION DATE "
+                    "FIELD. SKIPPING FIELD."
+                )
+
+            open_test_data_sheet(
+                self.configs["annotated_temp_test_sheet"]
+            )
+
+            self.progress.emit(100)
+
+            self.complete.emit(
+                1,
+                batch_data.ingredientID,
+                "FOUND AND ANNOTATED TEST SHEET"
+            )
+
+        except Exception:
+
+            logger.exception(
+                f"UNABLE TO ANNOTATE TEST SHEET FOR "
+                f"{batch_data.ingredientID}"
+            )
+
+            return
+
    def find_test_data_sheet(self):
         found = 0
         if not self.selected_request: requested = self.most_recent_request
@@ -1972,7 +2004,7 @@ class MyApp(QMainWindow, Ui_QCRelease):
     annotate = False
     timestamp = False
     configs = {}
-    label_request_date = 0
+    label_request_date = str(todays_date())
     rm_fg = True
     labels_checked = False
     config_regenerated = False
@@ -3610,135 +3642,444 @@ class MyApp(QMainWindow, Ui_QCRelease):
        self.display_clicked()
        self.search_sheet_clicked()
        self.create_labels_clicked()
+
     def tustinbuttonclicked(self):
-       self.tustinbar.setValue(0)
-       progress_chunk = 50/8
-       dummy_batch = raw_material_data("","","","","","","","","","")
-       dummy_test_data = td("","","",True,"","","","","")
-       for i in range(8): #erase previous SSF entries
-        progress = (i+1)*progress_chunk
-        success1 = write_to_ssf(dummy_batch,dummy_test_data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i,blank=True)
-        if success1 != "PASS":
-           self.show_error(success1)
-           return
-        self.tustinbar.setValue(math.floor(progress))
-       i = 0
-       self.tustinbar.setValue(50)
-       for entry in self.to_be_tested.copy():
-          if i > 7:
-             return
-          batch = list_form_to_class_form(entry)
-          if batch.type_material != 'R' and batch.type_material != 'F': continue
-          progress = 50+(i+1)*progress_chunk
-          tmp_ingredient_ID = batch.ingredientID
-          if batch.type_material == 'R':
-             rm = True
-             test_data_sheet = self.configs['rm_test_request_sheet_ID']
-             skip_log_sheet = self.configs['rm_skip_log_ID']
-          elif batch.type_material == 'F':
-             rm = False
-             test_data_sheet = self.configs['fg_test_request_sheet_ID']
-             skip_log_sheet = self.configs['fg_skip_log_ID']
-             batch.ingredientID = batch.ingredientID[-4:]
-          #print(skip_log_sheet)
-          self.cache_test_data_values(test_data_sheet)
-          self.cache_skip_values(skip_log_sheet)
 
+        self.tustinbar.setValue(0)
+        progress_chunk = 50 / 8
 
-          data = self.search_test_data(batch)
-          if batch.type_material == 'F': 
-             batch.ingredientID = tmp_ingredient_ID #save and restore ID
-             data.rm_fg = False
-          if data == 0:
-             data = td(ingredientID=batch.ingredientID,ingredient_name=batch.ingredient_name,heavy_metals=True,routine_micros=True,standard_request="",standard_price="",skip=False,rm_fg=rm)
-          if yes_no_to_bool(batch.is_duplicate_lot):
-              self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "TEST SKIPPED DUE TO LOT DUPLICATION"])
-              logger.info("BATCH ID: " + batch.batchID + " SKIPPED DUE TO LOT DUPLICATION")
-              self.show_error("BATCH ID: " + batch.batchID + " SKIPPED DUE TO LOT DUPLICATION")
-              self.remove_test_item(self.to_be_tested.index(entry))
-              self.update_test_table()
-              continue
-          arl_brands = ['ROS','KLO','ALE']
-          #print(batch.vendor)
-          if  not data.rm_fg and (batch.vendor in arl_brands or not data.routine_micros):
-              self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "SEND TO ARL"])
-              logger.info("BATCH ID: " + batch.batchID + " SKIPPED, SEND TO ARL")
-              self.show_error("BATCH ID: " + batch.batchID + " SKIPPED, MUST BE SENT TO ARL")
-              self.remove_test_item(self.to_be_tested.index(entry))
-              self.update_test_table()
-              continue
-          if data.standard_price == "PENDING":
-             data.standard_price = 0
-          price = int(data.standard_price)
-          if price >= 500:
-                if not self.confirm_test_price(batch, price):
+        dummy_batch = raw_material_data(
+            "", "", "", "", "", "", "", "", "", ""
+        )
+
+        dummy_test_data = td(
+            "", "", "", True, "", "", "", "", ""
+        )
+
+        def is_pending(value):
+            return str(value).strip().upper() == "PENDING"
+
+        def needs_recache(data):
+            return (
+                data == 0
+                or is_pending(data.standard_request)
+                or is_pending(data.standard_price)
+            )
+
+        # Erase previous SSF entries
+        for i in range(8):
+
+            progress = (i + 1) * progress_chunk
+
+            success1 = write_to_ssf(
+                dummy_batch,
+                dummy_test_data,
+                self.configs["ssf_sheet_ID"],
+                self.configs["testing_log_sheet_ID"],
+                11 + i,
+                blank=True
+            )
+
+            if success1 != "PASS":
+                self.show_error(success1)
+                return
+
+            self.tustinbar.setValue(math.floor(progress))
+
+        i = 0
+        self.tustinbar.setValue(50)
+
+        for entry in self.to_be_tested.copy():
+
+            if i > 7:
+                return
+
+            batch = list_form_to_class_form(entry)
+
+            if batch.type_material not in ("R", "F"):
+                continue
+
+            progress = 50 + (i + 1) * progress_chunk
+
+            tmp_ingredient_ID = batch.ingredientID
+
+            # Select appropriate test data and skip log
+            if batch.type_material == "R":
+
+                rm = True
+
+                test_data_sheet = self.configs[
+                    "rm_test_request_sheet_ID"
+                ]
+
+                skip_log_sheet = self.configs[
+                    "rm_skip_log_ID"
+                ]
+
+            elif batch.type_material == "F":
+
+                rm = False
+
+                test_data_sheet = self.configs[
+                    "fg_test_request_sheet_ID"
+                ]
+
+                skip_log_sheet = self.configs[
+                    "fg_skip_log_ID"
+                ]
+
+                batch.ingredientID = batch.ingredientID[-4:]
+
+            self.cache_test_data_values(test_data_sheet)
+            self.cache_skip_values(skip_log_sheet)
+
+            # =============================================
+            # FIRST SEARCH
+            # =============================================
+
+            data = self.search_test_data(batch)
+
+            # =============================================
+            # RECACHE AND RETRY ONCE IF MISSING OR PENDING
+            # =============================================
+
+            if needs_recache(data):
+
+                if data == 0:
+                    reason = "INGREDIENT NOT FOUND"
+                else:
+                    reason = "TEST DATA PENDING"
+
+                logger.info(
+                    f"INGREDIENT ID: {batch.ingredientID} - "
+                    f"{reason}. REFRESHING TEST DATA CACHE."
+                )
+
+                self.cache_test_data_values(test_data_sheet)
+
+                # Second and final search
+                data = self.search_test_data(batch)
+
+                if data == 0:
+
+                    logger.warning(
+                        f"INGREDIENT ID: {batch.ingredientID} "
+                        "STILL NOT FOUND AFTER RECACHING"
+                    )
+
+                elif needs_recache(data):
+
                     logger.info(
-                        f"BATCH ID: {batch.batchID} CANCELLED DUE TO PRICE"
+                        f"INGREDIENT ID: {batch.ingredientID} "
+                        "STILL PENDING AFTER RECACHING. "
+                        "CONTINUING NORMALLY."
+                    )
+
+                else:
+
+                    logger.info(
+                        f"UPDATED TEST DATA FOUND FOR "
+                        f"{batch.ingredientID}"
+                    )
+
+            # Restore finished goods ingredient ID
+            if batch.type_material == "F":
+                batch.ingredientID = tmp_ingredient_ID
+
+            # Default test data if ingredient remains missing
+            if data == 0:
+
+                data = td(
+                    ingredientID=batch.ingredientID,
+                    ingredient_name=batch.ingredient_name,
+                    heavy_metals=True,
+                    routine_micros=True,
+                    standard_request="",
+                    standard_price=0,
+                    skip=False,
+                    rm_fg=rm
+                )
+
+            if batch.type_material == "F":
+                data.rm_fg = False
+
+            # =============================================
+            # DUPLICATE LOT CHECK
+            # =============================================
+
+            if yes_no_to_bool(batch.is_duplicate_lot):
+
+                self.tests_requested.append([
+                    batch.batchID + " " + batch.ingredientID + " ",
+                    "TEST SKIPPED DUE TO LOT DUPLICATION"
+                ])
+
+                logger.info(
+                    f"BATCH ID: {batch.batchID} "
+                    "SKIPPED DUE TO LOT DUPLICATION"
+                )
+
+                self.show_error(
+                    f"BATCH ID: {batch.batchID} "
+                    "SKIPPED DUE TO LOT DUPLICATION"
+                )
+
+                self.remove_test_item(
+                    self.to_be_tested.index(entry)
+                )
+
+                self.update_test_table()
+
+                continue
+
+            # =============================================
+            # ARL CHECK
+            # =============================================
+
+            arl_brands = ["ROS", "KLO", "ALE"]
+
+            if not data.rm_fg and (
+                batch.vendor in arl_brands
+                or not data.routine_micros
+            ):
+
+                self.tests_requested.append([
+                    batch.batchID + " " + batch.ingredientID + " ",
+                    "SEND TO ARL"
+                ])
+
+                logger.info(
+                    f"BATCH ID: {batch.batchID} "
+                    "SKIPPED, SEND TO ARL"
+                )
+
+                self.show_error(
+                    f"BATCH ID: {batch.batchID} "
+                    "SKIPPED, MUST BE SENT TO ARL"
+                )
+
+                self.remove_test_item(
+                    self.to_be_tested.index(entry)
+                )
+
+                self.update_test_table()
+
+                continue
+
+            # =============================================
+            # PRICE CHECK
+            # =============================================
+
+            if (
+                is_pending(data.standard_price)
+                or data.standard_price is None
+                or str(data.standard_price).strip() == ""
+            ):
+                data.standard_price = 0
+
+            price = sanitized_to_int(data.standard_price)
+
+            if price >= 500:
+
+                if not self.confirm_test_price(batch, price):
+
+                    logger.info(
+                        f"BATCH ID: {batch.batchID} "
+                        "CANCELLED DUE TO PRICE"
                     )
 
                     self.tests_requested.append([
-                        batch.batchID + " " + batch.ingredientID + " ",
+                        batch.batchID + " "
+                        + batch.ingredientID + " ",
                         f"TEST CANCELLED - ESTIMATED COST ${price}"
                     ])
 
-                    self.remove_test_item(self.to_be_tested.index(entry))
-                    self.update_test_table()
-                    continue
-                
-          result = write_to_ssf(batch,data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i)
-          if result == "SKIPPED":
-              hm = False
-              rm = False
-              logger.info("BATCH ID: " + batch.batchID + " SKIPPED")
-              selected = self.show_checkbox_popup(batch)
-              if "Dietary Ingredient?" in selected:
-                 data.standard_request = "ID"
-                 #data.request_method = "HPTLC"
-                 data.request_specs = "Conforms to Reference Standard"
-                 data.standard_price = 140
-              if "Heavy Metals on COA?" not in selected:
-                 hm = True
-              if "Micros on COA?" not in selected:
-                rm = True
-              data.skip = False
-              data.heavy_metals = hm
-              data.routine_micros = rm
-              result = write_to_ssf(batch,data,self.configs["ssf_sheet_ID"],self.configs["testing_log_sheet_ID"],11+i,skip_rm = True)
-              if result != "PASS":
-                 self.show_error(result)
-                 continue
-              self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "TEST SKIPPED DUE TO SLE STATUS"])
-              self.show_error("BATCH ID: " + batch.batchID + " SKIPPED DUE TO SLE STATUS")
+                    self.remove_test_item(
+                        self.to_be_tested.index(entry)
+                    )
 
-              self.update_test_table()
-              if not selected:
+                    self.update_test_table()
+
+                    continue
+
+            # =============================================
+            # WRITE TO SSF
+            # =============================================
+
+            result = write_to_ssf(
+                batch,
+                data,
+                self.configs["ssf_sheet_ID"],
+                self.configs["testing_log_sheet_ID"],
+                11 + i
+            )
+
+            # =============================================
+            # SLE SKIP HANDLING
+            # =============================================
+
+            if result == "SKIPPED":
+
+                hm = False
+                routine_micros = False
+
+                logger.info(
+                    f"BATCH ID: {batch.batchID} SKIPPED"
+                )
+
+                selected = self.show_checkbox_popup(batch)
+
+                if "Dietary Ingredient?" in selected:
+
+                    data.standard_request = "ID"
+
+                    data.request_specs = (
+                        "Conforms to Reference Standard"
+                    )
+
+                    data.standard_price = 140
+
+                if "Heavy Metals on COA?" not in selected:
+                    hm = True
+
+                if "Micros on COA?" not in selected:
+                    routine_micros = True
+
+                data.skip = False
+                data.heavy_metals = hm
+                data.routine_micros = routine_micros
+
+                result = write_to_ssf(
+                    batch,
+                    data,
+                    self.configs["ssf_sheet_ID"],
+                    self.configs["testing_log_sheet_ID"],
+                    11 + i,
+                    skip_rm=True
+                )
+
+                if result != "PASS":
+
+                    self.show_error(result)
+
+                    continue
+
+                self.tests_requested.append([
+                    batch.batchID + " " + batch.ingredientID + " ",
+                    "TEST SKIPPED DUE TO SLE STATUS"
+                ])
+
+                self.show_error(
+                    f"BATCH ID: {batch.batchID} "
+                    "SKIPPED DUE TO SLE STATUS"
+                )
+
+                self.update_test_table()
+
+                if not selected:
+                    continue
+
+            if result != "PASS":
+
+                self.show_error(result)
+
                 continue
-          if result != "PASS":
-                 self.show_error(result)
-                 continue
-          self.tustinbar.setValue(math.floor(progress))
-          i+=1
-          price = 0
-          data.print_data()
-          if data.heavy_metals:
-            price += self.heavy_metals_price
-            if data.routine_micros:
-                price += self.routine_micros_price
-                if data.standard_request != "PENDING":
-                    if data.standard_price != "PENDING": price += sanitized_to_int(data.standard_price)
-                    self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "REQUESTED HEAVY METALS, ROUTINE MICROS, AND " + data.standard_request + " BY METHOD OF " + data.request_method + " FOR AN ESTIMATED TOTAL PRICE OF $" + str(price)])
+
+            # =============================================
+            # UPDATE PROGRESS
+            # =============================================
+
+            self.tustinbar.setValue(math.floor(progress))
+
+            i += 1
+
+            price = 0
+
+            data.print_data()
+
+            # =============================================
+            # CALCULATE PRICE AND GENERATE REPORT
+            # =============================================
+
+            if data.heavy_metals:
+
+                price += self.heavy_metals_price
+
+                if data.routine_micros:
+
+                    price += self.routine_micros_price
+
+                    if not is_pending(data.standard_request):
+
+                        if not is_pending(data.standard_price):
+
+                            price += sanitized_to_int(
+                                data.standard_price
+                            )
+
+                        self.tests_requested.append([
+                            batch.batchID + " "
+                            + batch.ingredientID + " ",
+                            "REQUESTED HEAVY METALS, "
+                            "ROUTINE MICROS, AND "
+                            + data.standard_request
+                            + " BY METHOD OF "
+                            + data.request_method
+                            + " FOR AN ESTIMATED TOTAL PRICE OF $"
+                            + str(price)
+                        ])
+
+                    else:
+
+                        self.tests_requested.append([
+                            batch.batchID + " "
+                            + batch.ingredientID + " ",
+                            "REQUESTED HEAVY METALS, "
+                            "AND ROUTINE MICROS "
+                            "FOR AN ESTIMATED TOTAL PRICE OF $"
+                            + str(price)
+                        ])
+
+                elif not is_pending(data.standard_request):
+
+                    self.tests_requested.append([
+                        batch.batchID + " "
+                        + batch.ingredientID + " ",
+                        "REQUESTED HEAVY METALS, AND "
+                        + data.standard_request
+                        + " BY METHOD OF "
+                        + data.request_method
+                        + " FOR AN ESTIMATED TOTAL PRICE OF $"
+                        + str(price)
+                    ])
+
                 else:
-                    self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "REQUESTED HEAVY METALS, AND ROUTINE MICROS FOR AN ESTIMATED TOTAL PRICE OF $" + str(price)])
-            elif data.standard_request != "PENDING":
-                self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "REQUESTED HEAVY METALS, AND " + data.standard_request + " BY METHOD OF " + data.request_method + " FOR AN ESTIMATED TOTAL PRICE OF $" + str(price)])
+
+                    self.tests_requested.append([
+                        batch.batchID + " "
+                        + batch.ingredientID + " ",
+                        "REQUESTED HEAVY METALS, "
+                        "FOR AN ESTIMATED TOTAL PRICE OF $"
+                        + str(price)
+                    ])
+
             else:
-             self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "REQUESTED HEAVY METALS, FOR AN ESTIMATED TOTAL PRICE OF $" + str(price)])
-          else:
-             self.tests_requested.append([batch.batchID + " " + batch.ingredientID + " ", "NO HEAVY METALS REQUESTED"])
-          self.total_price_of_tests += sanitized_to_int(price)
-          self.remove_test_item(self.to_be_tested.index(entry))
-          self.update_test_table()
-       self.tustinbar.setValue(100)
+
+                self.tests_requested.append([
+                    batch.batchID + " " + batch.ingredientID + " ",
+                    "NO HEAVY METALS REQUESTED"
+                ])
+
+            self.total_price_of_tests += sanitized_to_int(price)
+
+            self.remove_test_item(
+                self.to_be_tested.index(entry)
+            )
+
+            self.update_test_table()
+
+        self.tustinbar.setValue(100)
+
        
     def kill_search_thread(self,complete,id,error):
        if complete:
